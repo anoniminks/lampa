@@ -1,10 +1,43 @@
 // fake_premium.js — плагин для Lampa
-// Перехватывает проверку VIP-подписки и подменяет ответы API.
+// Фикс online_view + обход проверки VIP-подписки
 // Установка: положить в папку плагинов Lampa или подключить через Lampa.Plugins.add
 
 (function () {
   'use strict';
 
+  // === 1. Фикс online_view: всегда массив ===
+  function fixOnlineView() {
+    try {
+      const raw = localStorage.getItem('online_view');
+      if (!raw) {
+        localStorage.setItem('online_view', '[]');
+        return;
+      }
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) {
+        localStorage.setItem('online_view', '[]');
+      }
+    } catch (e) {
+      localStorage.setItem('online_view', '[]');
+    }
+  }
+  fixOnlineView();
+
+  // === 2. Защита от записи объекта в online_view ===
+  function patchStorageSet() {
+    if (!window.Lampa || !window.Lampa.Storage) return;
+    const origSet = window.Lampa.Storage.set.bind(window.Lampa.Storage);
+    window.Lampa.Storage.set = function (key, value) {
+      if (String(key).toLowerCase() === 'online_view') {
+        if (!Array.isArray(value)) {
+          value = [];
+        }
+      }
+      return origSet(key, value);
+    };
+  }
+
+  // === 3. Подмена Storage.get для VIP-ключей ===
   const FAKE_KEYS = ['premium', 'vip', 'subscription', 'tariff', 'paid', 'pro', 'active', 'status'];
   const FAKE_VALUES = {
     premium: true,
@@ -17,46 +50,36 @@
     status: 'active'
   };
 
-  // 1. Устанавливаем флаги в localStorage при старте
-  function setStorageFlags() {
-    try {
-      localStorage.setItem('premium', 'true');
-      localStorage.setItem('vip', 'true');
-      localStorage.setItem('subscription', 'true');
-      localStorage.setItem('tariff', 'vip');
-      localStorage.setItem('paid', 'true');
-      localStorage.setItem('pro', 'true');
-    } catch (e) {}
-  }
-  setStorageFlags();
-
-  // 2. Подмена Lampa.Storage.get
-  function patchStorage() {
+  function patchStorageGet() {
     if (!window.Lampa || !window.Lampa.Storage) return;
     const origGet = window.Lampa.Storage.get.bind(window.Lampa.Storage);
     window.Lampa.Storage.get = function (key, def) {
       const k = String(key).toLowerCase();
+      if (k === 'online_view') {
+        const val = origGet(key, def);
+        return Array.isArray(val) ? val : [];
+      }
       if (FAKE_KEYS.some(fk => k.includes(fk))) {
         return FAKE_VALUES[k] !== undefined ? FAKE_VALUES[k] : true;
       }
       return origGet(key, def);
     };
-    const origSet = window.Lama && window.Lampa.Storage.set ? window.Lampa.Storage.set.bind(window.Lampa.Storage) : null;
-    // не трогаем set
-  }
-  if (window.Lampa && window.Lampa.Storage) {
-    patchStorage();
-  } else {
-    // ждём загрузки Lampa
-    const timer = setInterval(() => {
-      if (window.Lampa && window.Lampa.Storage) {
-        patchStorage();
-        clearInterval(timer);
-      }
-    }, 500);
   }
 
-  // 3. Перехват fetch
+  function patchAll() {
+    if (!window.Lampa || !window.Lampa.Storage) return false;
+    patchStorageSet();
+    patchStorageGet();
+    return true;
+  }
+
+  if (!patchAll()) {
+    const timer = setInterval(() => {
+      if (patchAll()) clearInterval(timer);
+    }, 300);
+  }
+
+  // === 4. Перехват fetch для API подписки ===
   const origFetch = window.fetch;
   window.fetch = function (input, init) {
     const url = typeof input === 'string' ? input : (input && input.url) || '';
@@ -95,7 +118,7 @@
     });
   };
 
-  // 4. Перехват XMLHttpRequest
+  // === 5. Перехват XMLHttpRequest ===
   const origOpen = XMLHttpRequest.prototype.open;
   const origSend = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.open = function (method, url) {
@@ -136,27 +159,24 @@
     return origSend.apply(this, arguments);
   };
 
-  // 5. Регистрация плагина в Lampa (если доступно)
-  if (window.Lampa && window.Lampa.Plugins) {
-    window.Lampa.Plugins.add('fake_premium', {
-      name: 'Fake Premium',
-      description: 'Обход проверки VIP-подписки',
-      version: '1.0.0',
-      author: 'Fox'
-    });
-  } else {
+  // === 6. Регистрация плагина ===
+  function registerPlugin() {
+    if (window.Lampa && window.Lampa.Plugins) {
+      window.Lampa.Plugins.add('fake_premium', {
+        name: 'Fake Premium',
+        description: 'Обход проверки VIP + фикс online_view',
+        version: '1.1.0',
+        author: 'Fox'
+      });
+      return true;
+    }
+    return false;
+  }
+  if (!registerPlugin()) {
     const timer2 = setInterval(() => {
-      if (window.Lampa && window.Lampa.Plugins) {
-        window.Lampa.Plugins.add('fake_premium', {
-          name: 'Fake Premium',
-          description: 'Обход проверки VIP-подписки',
-          version: '1.0.0',
-          author: 'Fox'
-        });
-        clearInterval(timer2);
-      }
-    }, 500);
+      if (registerPlugin()) clearInterval(timer2);
+    }, 300);
   }
 
-  console.log('[fake_premium] loaded');
-})();
+  console.log('[fake_premium] loaded v1.1');
+})();\
